@@ -115,7 +115,9 @@ ALAT.push({nama:'PDF ke JPG', ket:'Ubah tiap halaman PDF jadi gambar JPG.', teri
 
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
 var SUDAH = ['kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
-function alamat(t){ var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
+/* halaman yang alamatnya diberi angka oleh Blogger */
+var KHUSUS = {'kompres-gambar':'/p/kompres-gambar_01034727956.html'};
+function alamat(t){ if (KHUSUS[slug(t)]) return KHUSUS[slug(t)]; var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
 /* TAMPILAN: kotak upload, daftar file, hasil */
 var pilihan = [], hasilFile = [];
 var gaya = document.createElement('style');
@@ -196,7 +198,7 @@ function unduhSemua(){
 var aktif = 0;
 function slug(t){ return t.nama.toLowerCase().replace(/ /g, '-'); }
 function buka(){
-  var i = ALAT.findIndex(function(t){ return location.pathname === '/p/' + slug(t) + '.html' || '#' + slug(t) === location.hash; });
+  var i = ALAT.findIndex(function(t){ return location.pathname === alamat(t) || '#' + slug(t) === location.hash; });
   if (i < 0) { if ($('panel').open) $('panel').close(); return; }
   aktif = i;
   var t = ALAT[i];
@@ -209,7 +211,7 @@ function buka(){
   $('status').textContent = '';
   $('hasil').innerHTML = '';
   pilihan = []; hasilFile = []; gambarkan();
-  if (location.pathname.indexOf('/p/' + slug(t) + '.html') === 0) { $('panel').classList.add('dihalaman'); if (!$('panel').open) $('panel').show(); }
+  if (location.pathname === alamat(t)) { $('panel').classList.add('dihalaman'); if (!$('panel').open) $('panel').show(); }
   else if (!$('panel').open) $('panel').showModal();
 }
 ALAT.forEach(function(t){
