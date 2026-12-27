@@ -117,41 +117,102 @@ ALAT.push({nama:'PDF ke JPG', ket:'Ubah tiap halaman PDF jadi gambar JPG.', teri
 var LIB = {};
 function muat(url){
   if (!LIB[url]) LIB[url] = new Promise(function(ok, gagal){
-    var s = document.createElement('script');
-    s.src = url; s.onload = ok;
+    var s = document.createElement('script'); s.src = url; s.onload = ok;
     s.onerror = function(){ delete LIB[url]; s.remove(); gagal(new Error('Gagal memuat pustaka, cek internet.')); };
     document.body.appendChild(s);
   });
   return LIB[url];
 }
+var CDN = 'https://cdn.jsdelivr.net/npm/';
 var ZIPLIB = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
-var JENIS = {
-  gambar: {ext:/\.(jpe?g|jfif|jfi|png|webp|bmp|gif|avif|hei[cf])$/i, ke:['JPG','PNG','WEBP','PDF']},
-  pdf: {ext:/\.pdf$/i, ke:['JPG','PNG','WEBP','TXT']},
-  word: {ext:/\.docx$/i, ke:['TXT','HTML']},
-  tabel: {ext:/\.(xlsx|xls|ods|csv)$/i, ke:['CSV','JSON','HTML','XLSX']},
-  teks: {ext:/\.txt$/i, ke:['PDF']},
-  arsip: {ext:/\.zip$/i, ke:['EKSTRAK']}
-};
-function jenis(f){ return Object.keys(JENIS).filter(function(k){ return JENIS[k].ext.test(f.name); })[0]; }
-function teksKe(isi, nama, tipe){ simpan(new Blob([isi], {type:(tipe || 'text/plain') + ';charset=utf-8'}), nama); }
+var KAT = {Gambar:[], Dokumen:[], Data:[], Audio:[], Arsip:[]}, TUJUAN = {};
+function daftarkan(kat, dari, ke){ dari.split(' ').forEach(function(d){ KAT[kat].push(d); TUJUAN[d] = ke.split(' ').filter(function(k){ return k !== d; }); }); }
+daftarkan('Gambar', 'JPG JPEG JFIF JFI PNG WEBP BMP GIF AVIF HEIC HEIF SVG TIF TIFF ICO', 'JPG JPEG PNG WEBP BMP GIF TIFF ICO PDF');
+daftarkan('Dokumen', 'PDF', 'JPG PNG WEBP TXT');
+daftarkan('Dokumen', 'DOCX', 'TXT HTML');
+daftarkan('Dokumen', 'PPTX EPUB HTML', 'TXT');
+daftarkan('Dokumen', 'TXT', 'PDF');
+daftarkan('Dokumen', 'MD', 'HTML');
+daftarkan('Data', 'XLSX XLS ODS CSV TSV JSON', 'CSV TSV JSON HTML XLSX ODS');
+daftarkan('Audio', 'MP3 WAV OGG M4A AAC FLAC', 'MP3 WAV');
+daftarkan('Arsip', 'ZIP TAR GZ TGZ', 'EKSTRAK');
+function jenis(f){ return f.name.split('.').pop().toUpperCase(); }
+function teksKe(isi, nama){ simpan(new Blob([isi], {type:'text/plain;charset=utf-8'}), nama); }
 
-async function gambarKe(f, ke){
-  var sumber = f;
-  if (/\.hei[cf]$/i.test(f.name)) {
-    await muat('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js');
-    sumber = await heic2any({blob:f, toType:'image/png'});
-    if (Array.isArray(sumber)) sumber = sumber[0];
+function bmp(c){
+  var w = c.width, h = c.height, d = c.getContext('2d').getImageData(0, 0, w, h).data;
+  var baris = Math.ceil(w * 3 / 4) * 4, buf = new Uint8Array(54 + baris * h), v = new DataView(buf.buffer);
+  buf[0] = 66; buf[1] = 77; v.setUint32(2, buf.length, true); v.setUint32(10, 54, true); v.setUint32(14, 40, true);
+  v.setInt32(18, w, true); v.setInt32(22, h, true); v.setUint16(26, 1, true); v.setUint16(28, 24, true);
+  for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) {
+    var i = (y * w + x) * 4, o = 54 + (h - 1 - y) * baris + x * 3;
+    buf[o] = d[i + 2]; buf[o + 1] = d[i + 1]; buf[o + 2] = d[i];
   }
-  var c = await kanvas(sumber);
-  return keBlob(c, 'image/' + (ke === 'JPG' ? 'jpeg' : ke.toLowerCase()), 0.92);
+  return new Blob([buf], {type:'image/bmp'});
+}
+async function bacaGambar(f){
+  var j = jenis(f);
+  if (j === 'HEIC' || j === 'HEIF') {
+    await muat(CDN + 'heic2any@0.0.4/dist/heic2any.min.js');
+    var h = await heic2any({blob:f, toType:'image/png'});
+    return kanvas(Array.isArray(h) ? h[0] : h);
+  }
+  var c = document.createElement('canvas');
+  if (j === 'TIF' || j === 'TIFF') {
+    await muat(CDN + 'utif@3.1.0/UTIF.js');
+    var buf = await f.arrayBuffer(), hal = UTIF.decode(buf)[0];
+    UTIF.decodeImage(buf, hal);
+    c.width = hal.width; c.height = hal.height;
+    c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(UTIF.toRGBA8(hal).buffer), hal.width, hal.height), 0, 0);
+    return c;
+  }
+  if (j === 'SVG') {
+    var img = new Image(); img.src = URL.createObjectURL(new Blob([await f.text()], {type:'image/svg+xml'}));
+    await img.decode();
+    c.width = img.naturalWidth || 1024; c.height = img.naturalHeight || 1024;
+    var x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  }
+  return kanvas(f);
+}
+async function tulisGambar(c, ke, nama){
+  var out = nama + '.' + ke.toLowerCase();
+  if (ke === 'BMP') return simpan(bmp(c), out);
+  if (ke === 'TIFF') {
+    await muat(CDN + 'utif@3.1.0/UTIF.js');
+    return simpan(new Blob([UTIF.encodeImage(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height)]), out);
+  }
+  if (ke === 'GIF') {
+    var g = await import(CDN + 'gifenc@1.0.3/+esm'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    var enc = g.GIFEncoder(), pal = g.quantize(d, 256);
+    enc.writeFrame(g.applyPalette(d, pal), c.width, c.height, {palette:pal}); enc.finish();
+    return simpan(new Blob([enc.bytes()], {type:'image/gif'}), out);
+  }
+  if (ke === 'ICO') {
+    var s = Math.min(1, 256 / Math.max(c.width, c.height)), k = document.createElement('canvas');
+    k.width = Math.max(1, Math.round(c.width * s)); k.height = Math.max(1, Math.round(c.height * s));
+    k.getContext('2d').drawImage(c, 0, 0, k.width, k.height);
+    var png = await keBlob(k, 'image/png'), head = new DataView(new ArrayBuffer(22));
+    head.setUint16(2, 1, true); head.setUint16(4, 1, true); head.setUint8(6, k.width % 256); head.setUint8(7, k.height % 256);
+    head.setUint16(10, 1, true); head.setUint16(12, 32, true); head.setUint32(14, png.size, true); head.setUint32(18, 22, true);
+    return simpan(new Blob([head.buffer, png], {type:'image/x-icon'}), out);
+  }
+  if (ke === 'PDF') {
+    var doc = await PDFLib.PDFDocument.create(), jpg = await keBlob(c, 'image/jpeg', 0.92);
+    var im = await doc.embedJpg(await jpg.arrayBuffer());
+    doc.addPage([im.width, im.height]).drawImage(im, {x:0, y:0, width:im.width, height:im.height});
+    return pdf(doc, out);
+  }
+  var tipe = ke === 'PNG' ? 'png' : ke === 'WEBP' ? 'webp' : 'jpeg';
+  simpan(await keBlob(c, 'image/' + tipe, 0.92), out);
 }
 async function teksKePdf(f){
   var d = await PDFLib.PDFDocument.create(), font = await d.embedFont(PDFLib.StandardFonts.Helvetica);
   var boleh = new Set(font.getCharacterSet()), baris = [];
   (await f.text()).replace(/\t/g, '    ').split(/\r?\n/).forEach(function(t){
-    var s = Array.from(t).map(function(h){ return boleh.has(h.codePointAt(0)) ? h : '?'; }).join(''), x = '';
-    Array.from(s).forEach(function(h){
+    var x = '';
+    Array.from(t).forEach(function(h){
+      if (!boleh.has(h.codePointAt(0))) h = '?';
       if (font.widthOfTextAtSize(x + h, 11) > 495) {
         var i = x.lastIndexOf(' ');
         if (i > 0) { baris.push(x.slice(0, i)); x = x.slice(i + 1); } else { baris.push(x); x = ''; }
@@ -167,62 +228,121 @@ async function teksKePdf(f){
   });
   return pdf(d, dasar(f) + '.pdf');
 }
+function polos(h){ return new DOMParser().parseFromString(h, 'text/html').body.textContent; }
+async function audio(f, ke){
+  var ac = new AudioContext({sampleRate:44100}), a;
+  try { a = await ac.decodeAudioData(await f.arrayBuffer()); }
+  catch (e) { throw new Error('Browser ini tidak bisa membaca ' + f.name); }
+  finally { ac.close(); }
+  var ch = Math.min(2, a.numberOfChannels), n = a.length;
+  var pcm = [0, 1].slice(0, ch).map(function(i){
+    var s = a.getChannelData(i), o = new Int16Array(n);
+    for (var k = 0; k < n; k++) o[k] = Math.max(-1, Math.min(1, s[k])) * 32767;
+    return o;
+  });
+  if (ke === 'MP3') {
+    await muat(CDN + 'lamejs@1.2.1/lame.min.js');
+    var enc = new lamejs.Mp3Encoder(ch, a.sampleRate, 192), bagian = [];
+    for (var i = 0; i < n; i += 1152) bagian.push(enc.encodeBuffer(pcm[0].subarray(i, i + 1152), ch > 1 ? pcm[1].subarray(i, i + 1152) : undefined));
+    bagian.push(enc.flush());
+    return simpan(new Blob(bagian, {type:'audio/mpeg'}), dasar(f) + '.mp3');
+  }
+  var v = new DataView(new ArrayBuffer(44 + n * ch * 2));
+  function tulis(o, t){ for (var i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); }
+  tulis(0, 'RIFF'); v.setUint32(4, v.byteLength - 8, true); tulis(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, ch, true); v.setUint32(24, a.sampleRate, true); v.setUint32(28, a.sampleRate * ch * 2, true);
+  v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); tulis(36, 'data'); v.setUint32(40, n * ch * 2, true);
+  for (var s = 0; s < n; s++) for (var c = 0; c < ch; c++) v.setInt16(44 + (s * ch + c) * 2, pcm[c][s], true);
+  simpan(new Blob([v], {type:'audio/wav'}), dasar(f) + '.wav');
+}
+async function untar(buf){
+  var u = new Uint8Array(buf), baca = function(a, b){ return new TextDecoder().decode(u.subarray(a, b)).split('\0')[0]; };
+  for (var o = 0, n = 0; o + 512 <= u.length && u[o]; ) {
+    var nama = baca(o, o + 100), size = parseInt(baca(o + 124, o + 136), 8) || 0, t = u[o + 156];
+    if (t === 48 || t === 0) { if (++n > 100) throw new Error('Maksimal 100 file.'); simpan(new Blob([u.slice(o + 512, o + 512 + size)]), nama.split('/').pop()); }
+    o += 512 + Math.ceil(size / 512) * 512;
+  }
+}
 async function ubah(f, ke){
-  var j = jenis(f), n = dasar(f);
-  if (j === 'gambar') return simpan(await gambarKe(f, ke), n + '.' + ke.toLowerCase());
-  if (j === 'teks') return teksKePdf(f);
-  if (j === 'pdf') {
+  var j = jenis(f), n = dasar(f), i;
+  if (KAT.Gambar.indexOf(j) > -1) return tulisGambar(await bacaGambar(f), ke, n);
+  if (KAT.Audio.indexOf(j) > -1) return audio(f, ke);
+  if (j === 'TXT') return teksKePdf(f);
+  if (j === 'HTML') return teksKe(polos(await f.text()), n + '.txt');
+  if (j === 'MD') {
+    await muat(CDN + 'marked@12.0.2/marked.min.js');
+    return teksKe('<!DOCTYPE html><meta charset="utf-8">' + marked.parse(await f.text()), n + '.html');
+  }
+  if (j === 'PDF') {
     var d = await bukaPdf(f), semua = '';
-    for (var i = 1; i <= d.numPages; i++) {
-      if (ke === 'TXT') {
-        var isi = await (await d.getPage(i)).getTextContent();
-        semua += isi.items.map(function(x){ return x.str + (x.hasEOL ? '\n' : ''); }).join('') + '\n\n';
-      } else {
-        var c = await gambarHalaman(d, i, 150 / 72);
-        simpan(await keBlob(c, 'image/' + (ke === 'JPG' ? 'jpeg' : ke.toLowerCase()), 0.92), n + '-' + i + '.' + ke.toLowerCase());
-      }
+    for (i = 1; i <= d.numPages; i++) {
+      if (ke === 'TXT') semua += (await (await d.getPage(i)).getTextContent()).items.map(function(x){ return x.str + (x.hasEOL ? '\n' : ''); }).join('') + '\n\n';
+      else await tulisGambar(await gambarHalaman(d, i, 150 / 72), ke, n + '-' + i);
     }
-    if (ke === 'TXT') {
-      if (!semua.trim()) throw new Error('PDF ini tidak punya teks (kemungkinan hasil scan).');
-      teksKe(semua, n + '.txt');
-    }
+    if (ke === 'TXT') { if (!semua.trim()) throw new Error('PDF ini tidak punya teks (kemungkinan hasil scan).'); teksKe(semua, n + '.txt'); }
     return;
   }
-  if (j === 'word') {
+  if (j === 'DOCX') {
     await muat('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js');
     var data = {arrayBuffer: await f.arrayBuffer()};
     if (ke === 'TXT') return teksKe((await mammoth.extractRawText(data)).value, n + '.txt');
-    var h = (await mammoth.convertToHtml(data)).value;
-    return teksKe('<!DOCTYPE html><meta charset="utf-8">' + h, n + '.html', 'text/html');
+    return teksKe('<!DOCTYPE html><meta charset="utf-8">' + (await mammoth.convertToHtml(data)).value, n + '.html');
   }
-  if (j === 'tabel') {
+  if (KAT.Data.indexOf(j) > -1) {
     await muat('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
-    var wb = /\.csv$/i.test(f.name) ? XLSX.read(await f.text(), {type:'string', raw:true}) : XLSX.read(await f.arrayBuffer());
-    if (ke === 'XLSX') return simpan(new Blob([XLSX.write(wb, {type:'array', bookType:'xlsx'})]), n + '.xlsx');
+    var wb;
+    if (j === 'JSON') {
+      var o = JSON.parse(await f.text()); wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Array.isArray(o) ? o : [o]), 'Data');
+    } else wb = /CSV|TSV/.test(j) ? XLSX.read(await f.text(), {type:'string', raw:true}) : XLSX.read(await f.arrayBuffer());
+    if (ke === 'XLSX' || ke === 'ODS') return simpan(new Blob([XLSX.write(wb, {type:'array', bookType:ke.toLowerCase()})]), n + '.' + ke.toLowerCase());
     if (ke === 'JSON') {
-      var o = {};
-      wb.SheetNames.forEach(function(s){ o[s] = XLSX.utils.sheet_to_json(wb.Sheets[s]); });
-      return teksKe(JSON.stringify(o, null, 2), n + '.json', 'application/json');
+      var hasil = {}; wb.SheetNames.forEach(function(s){ hasil[s] = XLSX.utils.sheet_to_json(wb.Sheets[s]); });
+      return teksKe(JSON.stringify(hasil, null, 2), n + '.json');
     }
     return wb.SheetNames.forEach(function(s){
-      var nama = n + (wb.SheetNames.length > 1 ? '-' + s : '') + '.' + ke.toLowerCase();
-      if (ke === 'CSV') teksKe('\ufeff' + XLSX.utils.sheet_to_csv(wb.Sheets[s]), nama, 'text/csv');
-      else teksKe(XLSX.utils.sheet_to_html(wb.Sheets[s]), nama, 'text/html');
+      var sh = wb.Sheets[s], nama = n + (wb.SheetNames.length > 1 ? '-' + s : '') + '.' + ke.toLowerCase();
+      teksKe(ke === 'HTML' ? XLSX.utils.sheet_to_html(sh) : '\ufeff' + XLSX.utils.sheet_to_csv(sh, {FS: ke === 'TSV' ? '\t' : ','}), nama);
     });
+  }
+  if (j === 'TAR') return untar(await f.arrayBuffer());
+  if (j === 'GZ' || j === 'TGZ') {
+    var isi = await new Response(f.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    if (j === 'TGZ' || /\.tar\.gz$/i.test(f.name)) return untar(isi);
+    return simpan(new Blob([isi]), n);
   }
   await muat(ZIPLIB);
   var z = await JSZip.loadAsync(f);
-  var isiZip = Object.values(z.files).filter(function(x){ return !x.dir; });
-  if (isiZip.length > 100) throw new Error('Maksimal 100 file per ZIP.');
-  for (var k = 0; k < isiZip.length; k++) simpan(await isiZip[k].async('blob'), isiZip[k].name.split('/').pop());
+  if (j === 'PPTX' || j === 'EPUB') {
+    var urutan, teks = [];
+    var xml = async function(p){ return new DOMParser().parseFromString(await z.file(p).async('string'), 'application/xml'); };
+    if (j === 'PPTX') urutan = Object.keys(z.files).filter(function(p){ return /^ppt\/slides\/slide\d+\.xml$/.test(p); }).sort(function(a, b){ return a.match(/\d+/)[0] - b.match(/\d+/)[0]; });
+    else {
+      var opf = (await xml('META-INF/container.xml')).getElementsByTagName('rootfile')[0].getAttribute('full-path');
+      var x = await xml(opf), peta = {}, akar = opf.replace(/[^\/]*$/, '');
+      Array.from(x.getElementsByTagName('item')).forEach(function(e){ peta[e.getAttribute('id')] = akar + decodeURIComponent(e.getAttribute('href')); });
+      urutan = Array.from(x.getElementsByTagName('itemref')).map(function(e){ return peta[e.getAttribute('idref')]; });
+    }
+    for (i = 0; i < urutan.length; i++) teks.push(j === 'PPTX' ? Array.from((await xml(urutan[i])).getElementsByTagName('a:t')).map(function(e){ return e.textContent; }).join('\n') : polos(await z.file(urutan[i]).async('string')));
+    return teksKe(teks.join('\n\n'), n + '.txt');
+  }
+  var daftarZip = Object.values(z.files).filter(function(e){ return !e.dir; });
+  if (daftarZip.length > 100) throw new Error('Maksimal 100 file per ZIP.');
+  for (i = 0; i < daftarZip.length; i++) simpan(await daftarZip[i].async('blob'), daftarZip[i].name.split('/').pop());
 }
-ALAT.push({nama:'Konverter', ket:'Ubah gambar, PDF, Word, Excel, teks, dan ZIP.',
-  terima:'.jpg,.jpeg,.jfif,.jfi,.png,.webp,.bmp,.gif,.avif,.heic,.heif,.pdf,.docx,.xlsx,.xls,.ods,.csv,.txt,.zip',
-  opsi:'Konversi <b id="dari">file</b> ke<select id="ke"><option value="">pilih file dulu</option></select>',
-  jalan:function(files){
-    var ke = $('ke').value;
-    if (!ke) throw new Error('Pilih file yang jenisnya sama.');
-    return urut(files, function(f){ return ubah(f, ke); });
+var DARI = '', KE = '';
+ALAT.push({nama:'Konverter', ket:'Ubah gambar, dokumen, data, audio, dan arsip.', terima:'',
+  opsi:'<div class="kv"><span>Ubah</span><button type="button" id="bdari">Semua file</button><span>jadi</span><button type="button" id="bke">Pilih format</button></div>'
+    + '<div id="panelf" hidden><input id="cari" type="search" placeholder="Cari format, misalnya mp3" aria-label="Cari format"/><div id="chip"></div></div>',
+  jalan:async function(files){
+    if (!KE) throw new Error('Pilih format tujuan dulu.');
+    if (KE === 'ZIP') {
+      await muat(ZIPLIB);
+      var z = new JSZip(); files.forEach(function(f, i){ z.file(z.file(f.name) ? i + '-' + f.name : f.name, f); });
+      var b = await z.generateAsync({type:'blob', compression:'DEFLATE'});
+      hasilFile = []; return simpan(b, 'arsip.zip');
+    }
+    return urut(files, function(f){ return ubah(f, KE); });
   }});
 
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
@@ -470,7 +590,7 @@ ALAT.forEach(function(t){ if (t.terima === 'image/*') t.terima = 'image/*,.jfif,
 tambah = function(list){
   if ($('jalan').disabled) return;
   var t = ALAT[aktif], cocok = Array.prototype.filter.call(list, function(f){
-    if (t.nama === 'Konverter') return !!jenis(f);
+    if (t.nama === 'Konverter') return !DARI || jenis(f) === DARI;
     if (t.terima === 'application/pdf') return /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
     return f.type.indexOf('image/') === 0 || /\.(jfif|jfi)$/i.test(f.name);
   });
@@ -478,15 +598,59 @@ tambah = function(list){
   pilihan = $('file').multiple ? pilihan.concat(cocok) : [cocok[0]];
   bersih(); gambarkan();
 };
-var gambarSebelum = gambarkan;
+var gambarSebelum = gambarkan, mode = '';
+function tujuan(){
+  var asal = pilihan.length ? pilihan.map(jenis) : (DARI ? [DARI] : []);
+  if (!asal.length) return Object.keys(TUJUAN).reduce(function(a, k){ TUJUAN[k].forEach(function(x){ if (a.indexOf(x) < 0) a.push(x); }); return a; }, ['ZIP']);
+  return (TUJUAN[asal[0]] || []).filter(function(k){ return asal.every(function(d){ return (TUJUAN[d] || []).indexOf(k) > -1; }); }).concat(pilihan.length ? ['ZIP'] : []);
+}
+function label(){
+  if (!$('bke')) return;
+  $('bdari').textContent = (DARI || 'Semua file') + ' \u25be';
+  $('bke').textContent = (KE || 'Pilih format') + ' \u25be';
+}
+function isiPanel(){
+  var cari = $('cari').value.trim().toUpperCase(), kotak = $('chip');
+  kotak.innerHTML = '';
+  var kelompok = mode === 'dari' ? KAT : {Gambar:'JPG JPEG PNG WEBP BMP GIF TIFF ICO', Dokumen:'PDF TXT HTML', Data:'CSV TSV JSON XLSX ODS', Audio:'MP3 WAV', Arsip:'ZIP EKSTRAK'};
+  var boleh = mode === 'ke' ? tujuan() : null;
+  Object.keys(kelompok).forEach(function(k){
+    var isi = (Array.isArray(kelompok[k]) ? kelompok[k] : kelompok[k].split(' ')).filter(function(x){ return x.indexOf(cari) > -1 && (!boleh || boleh.indexOf(x) > -1); });
+    if (!isi.length) return;
+    var h = document.createElement('h4'), g = document.createElement('div');
+    h.textContent = k; g.className = 'chips';
+    isi.forEach(function(x){ g.appendChild(tombol(x, x, function(){
+      if (mode === 'dari') { DARI = x; KE = ''; pilihan = []; $('file').accept = '.' + x.toLowerCase(); }
+      else KE = x;
+      $('panelf').hidden = true; bersih(); gambarSebelum(); label();
+    })); });
+    kotak.appendChild(h); kotak.appendChild(g);
+  });
+  if (!kotak.firstChild) kotak.textContent = 'Format tidak tersedia untuk file ini.';
+}
+function bukaPanel(m){
+  var p = $('panelf');
+  if (!p.hidden && mode === m) { p.hidden = true; return; }
+  mode = m; p.hidden = false; $('cari').value = ''; isiPanel();
+}
+$('opsi').addEventListener('click', function(e){
+  if (e.target.id === 'bdari') bukaPanel('dari');
+  if (e.target.id === 'bke') bukaPanel('ke');
+});
+$('opsi').addEventListener('input', function(e){ if (e.target.id === 'cari') isiPanel(); });
 gambarkan = function(){
   gambarSebelum();
-  if (ALAT[aktif].nama !== 'Konverter' || !$('ke')) return;
-  var j = pilihan.map(jenis), satu = j.length && j.every(function(x){ return x === j[0]; });
-  $('dari').textContent = satu ? j[0] : 'file';
-  $('ke').innerHTML = '';
-  (satu ? JENIS[j[0]].ke : []).forEach(function(k){ $('ke').add(new Option(k, k)); });
-  if (!satu) $('ke').add(new Option(j.length ? 'jenis file harus sama' : 'pilih file dulu', ''));
+  var ini = ALAT[aktif].nama === 'Konverter';
+  if (ini) zona.parentNode.insertBefore($('opsi'), zona);
+  else daftar.parentNode.insertBefore($('opsi'), daftar.nextSibling);
+  if (!ini) return;
+  if (!pilihan.length && !$('hasil').firstChild && !$('file').accept) { DARI = ''; KE = ''; }
+  if (tujuan().indexOf(KE) < 0) KE = '';
+  $('panelf').hidden = true; label();
 };
+gaya.textContent += '.kv{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;margin:12px 0;font-weight:600}'
+  + '.kv button{font:600 18px "Sora",sans-serif;background:#fff;border:2px solid var(--hijau);border-radius:999px;padding:10px 22px;cursor:pointer;color:var(--hijau)}'
+  + '#panelf{border:1px solid var(--garis);border-radius:14px;background:var(--muda);padding:12px;max-height:320px;overflow:auto;text-align:left}#panelf h4{margin:8px 0}'
+  + '.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{border:0;border-radius:999px;background:var(--hijau);color:#fff;padding:8px 16px;cursor:pointer}.chips button:hover{background:var(--emas);color:var(--teks)}';
 
 buka();
