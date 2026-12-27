@@ -113,8 +113,120 @@ ALAT.push({nama:'PDF ke JPG', ket:'Ubah tiap halaman PDF jadi gambar JPG.', teri
     });
   }});
 
+/* KONVERTER: semua diproses di browser */
+var LIB = {};
+function muat(url){
+  if (!LIB[url]) LIB[url] = new Promise(function(ok, gagal){
+    var s = document.createElement('script');
+    s.src = url; s.onload = ok;
+    s.onerror = function(){ delete LIB[url]; s.remove(); gagal(new Error('Gagal memuat pustaka, cek internet.')); };
+    document.body.appendChild(s);
+  });
+  return LIB[url];
+}
+var ZIPLIB = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+var JENIS = {
+  gambar: {ext:/\.(jpe?g|jfif|jfi|png|webp|bmp|gif|avif|hei[cf])$/i, ke:['JPG','PNG','WEBP','PDF']},
+  pdf: {ext:/\.pdf$/i, ke:['JPG','PNG','WEBP','TXT']},
+  word: {ext:/\.docx$/i, ke:['TXT','HTML']},
+  tabel: {ext:/\.(xlsx|xls|ods|csv)$/i, ke:['CSV','JSON','HTML','XLSX']},
+  teks: {ext:/\.txt$/i, ke:['PDF']},
+  arsip: {ext:/\.zip$/i, ke:['EKSTRAK']}
+};
+function jenis(f){ return Object.keys(JENIS).filter(function(k){ return JENIS[k].ext.test(f.name); })[0]; }
+function teksKe(isi, nama, tipe){ simpan(new Blob([isi], {type:(tipe || 'text/plain') + ';charset=utf-8'}), nama); }
+
+async function gambarKe(f, ke){
+  var sumber = f;
+  if (/\.hei[cf]$/i.test(f.name)) {
+    await muat('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js');
+    sumber = await heic2any({blob:f, toType:'image/png'});
+    if (Array.isArray(sumber)) sumber = sumber[0];
+  }
+  var c = await kanvas(sumber);
+  return keBlob(c, 'image/' + (ke === 'JPG' ? 'jpeg' : ke.toLowerCase()), 0.92);
+}
+async function teksKePdf(f){
+  var d = await PDFLib.PDFDocument.create(), font = await d.embedFont(PDFLib.StandardFonts.Helvetica);
+  var boleh = new Set(font.getCharacterSet()), baris = [];
+  (await f.text()).replace(/\t/g, '    ').split(/\r?\n/).forEach(function(t){
+    var s = Array.from(t).map(function(h){ return boleh.has(h.codePointAt(0)) ? h : '?'; }).join(''), x = '';
+    Array.from(s).forEach(function(h){
+      if (font.widthOfTextAtSize(x + h, 11) > 495) {
+        var i = x.lastIndexOf(' ');
+        if (i > 0) { baris.push(x.slice(0, i)); x = x.slice(i + 1); } else { baris.push(x); x = ''; }
+      }
+      x += h;
+    });
+    baris.push(x);
+  });
+  var p, y = 0;
+  baris.forEach(function(t){
+    if (y < 50) { p = d.addPage([595, 842]); y = 792; }
+    p.drawText(t, {x:50, y:y, size:11, font:font}); y -= 15;
+  });
+  return pdf(d, dasar(f) + '.pdf');
+}
+async function ubah(f, ke){
+  var j = jenis(f), n = dasar(f);
+  if (j === 'gambar') return simpan(await gambarKe(f, ke), n + '.' + ke.toLowerCase());
+  if (j === 'teks') return teksKePdf(f);
+  if (j === 'pdf') {
+    var d = await bukaPdf(f), semua = '';
+    for (var i = 1; i <= d.numPages; i++) {
+      if (ke === 'TXT') {
+        var isi = await (await d.getPage(i)).getTextContent();
+        semua += isi.items.map(function(x){ return x.str + (x.hasEOL ? '\n' : ''); }).join('') + '\n\n';
+      } else {
+        var c = await gambarHalaman(d, i, 150 / 72);
+        simpan(await keBlob(c, 'image/' + (ke === 'JPG' ? 'jpeg' : ke.toLowerCase()), 0.92), n + '-' + i + '.' + ke.toLowerCase());
+      }
+    }
+    if (ke === 'TXT') {
+      if (!semua.trim()) throw new Error('PDF ini tidak punya teks (kemungkinan hasil scan).');
+      teksKe(semua, n + '.txt');
+    }
+    return;
+  }
+  if (j === 'word') {
+    await muat('https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js');
+    var data = {arrayBuffer: await f.arrayBuffer()};
+    if (ke === 'TXT') return teksKe((await mammoth.extractRawText(data)).value, n + '.txt');
+    var h = (await mammoth.convertToHtml(data)).value;
+    return teksKe('<!DOCTYPE html><meta charset="utf-8">' + h, n + '.html', 'text/html');
+  }
+  if (j === 'tabel') {
+    await muat('https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js');
+    var wb = /\.csv$/i.test(f.name) ? XLSX.read(await f.text(), {type:'string', raw:true}) : XLSX.read(await f.arrayBuffer());
+    if (ke === 'XLSX') return simpan(new Blob([XLSX.write(wb, {type:'array', bookType:'xlsx'})]), n + '.xlsx');
+    if (ke === 'JSON') {
+      var o = {};
+      wb.SheetNames.forEach(function(s){ o[s] = XLSX.utils.sheet_to_json(wb.Sheets[s]); });
+      return teksKe(JSON.stringify(o, null, 2), n + '.json', 'application/json');
+    }
+    return wb.SheetNames.forEach(function(s){
+      var nama = n + (wb.SheetNames.length > 1 ? '-' + s : '') + '.' + ke.toLowerCase();
+      if (ke === 'CSV') teksKe('\ufeff' + XLSX.utils.sheet_to_csv(wb.Sheets[s]), nama, 'text/csv');
+      else teksKe(XLSX.utils.sheet_to_html(wb.Sheets[s]), nama, 'text/html');
+    });
+  }
+  await muat(ZIPLIB);
+  var z = await JSZip.loadAsync(f);
+  var isiZip = Object.values(z.files).filter(function(x){ return !x.dir; });
+  if (isiZip.length > 100) throw new Error('Maksimal 100 file per ZIP.');
+  for (var k = 0; k < isiZip.length; k++) simpan(await isiZip[k].async('blob'), isiZip[k].name.split('/').pop());
+}
+ALAT.push({nama:'Konverter', ket:'Ubah gambar, PDF, Word, Excel, teks, dan ZIP.',
+  terima:'.jpg,.jpeg,.jfif,.jfi,.png,.webp,.bmp,.gif,.avif,.heic,.heif,.pdf,.docx,.xlsx,.xls,.ods,.csv,.txt,.zip',
+  opsi:'Konversi <b id="dari">file</b> ke<select id="ke"><option value="">pilih file dulu</option></select>',
+  jalan:function(files){
+    var ke = $('ke').value;
+    if (!ke) throw new Error('Pilih file yang jenisnya sama.');
+    return urut(files, function(f){ return ubah(f, ke); });
+  }});
+
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
-var SUDAH = ['kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
+var SUDAH = ['konverter','kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
 /* halaman yang alamatnya diberi angka oleh Blogger */
 var KHUSUS = {'kompres-gambar':'/p/kompres-gambar_01034727956.html'};
 function alamat(t){ if (KHUSUS[slug(t)]) return KHUSUS[slug(t)]; var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
@@ -206,7 +318,7 @@ function buka(){
   $('ket').textContent = t.ket;
   $('file').value = '';
   $('file').accept = t.terima;
-  $('file').multiple = /kompres|ubah|gambar-ke|gabung/.test(slug(t));
+  $('file').multiple = /kompres|ubah|gambar-ke|gabung|konverter/.test(slug(t));
   $('opsi').innerHTML = t.opsi;
   $('status').textContent = '';
   $('hasil').innerHTML = '';
@@ -244,4 +356,137 @@ $('jalan').onclick = function(){
     .catch(function(e){ $('status').textContent = 'Gagal: ' + e.message; })
     .then(function(){ $('jalan').disabled = false; });
 };
+/* FITUR DETAIL: Kompres gambar dan PDF ke JPG */
+var KOMPRES = ALAT[0], JPG = ALAT.filter(function(t){ return t.nama === 'PDF ke JPG'; })[0];
+var jeda, giliran = 0;
+function jadwal(){
+  clearTimeout(jeda);
+  jeda = setTimeout(function(){
+    if (ALAT[aktif] !== KOMPRES || !pilihan.length) return;
+    if ($('jalan').disabled) return jadwal();
+    $('jalan').click();
+  }, 500);
+}
+
+KOMPRES.opsi = 'Tingkat kompresi: <b id="persen">60%</b><input id="q" type="range" min="5" max="95" step="5" value="60"/>'
+  + 'Target ukuran per foto dalam KB (opsional)<input id="kb" type="number" min="10" placeholder="contoh: 100"/>'
+  + 'Lebar maksimal dalam piksel (opsional)<input id="w" type="number" min="50" placeholder="ukuran asli"/>';
+
+async function kecilkan(f){
+  var lebar = +$('w').value || 0, target = (+$('kb').value || 0) * 1024;
+  var c = await kanvas(f, lebar);
+  if (!target) return keBlob(c, 'image/jpeg', 1 - $('q').value / 100);
+  for (var n = 0; n < 12; n++) {
+    var bawah = 0.1, atas = 0.95, hasil = null;
+    for (var i = 0; i < 6; i++) {
+      var q = (bawah + atas) / 2, b = await keBlob(c, 'image/jpeg', q);
+      if (b.size <= target) { hasil = b; bawah = q; } else atas = q;
+    }
+    if (hasil) return hasil;
+    c = await kanvas(f, Math.max(1, Math.round(c.width * 0.8)));
+  }
+  throw new Error('Target ukuran terlalu kecil untuk ' + f.name);
+}
+KOMPRES.jalan = function(files){
+  return urut(files, async function(f){
+    var b = await kecilkan(f), nama = dasar(f) + '-kecil.jpg';
+    if (f.type === 'image/jpeg' && !+$('w').value && b.size >= f.size) { b = f; nama = f.name; }
+    simpan(b, nama);
+    $('hasil').lastChild.textContent += ', asli ' + ukuran(f.size);
+  });
+};
+
+JPG.opsi = '<div id="atur" hidden>Resolusi<select id="dpi"><option value="96">Kecil (96 DPI)</option><option value="150" selected>Sedang (150 DPI)</option><option value="200">Tajam (200 DPI)</option></select>'
+  + 'Kualitas JPG<select id="mutu"><option value="0.7">Hemat</option><option value="0.9" selected>Bagus</option><option value="1">Maksimal</option></select></div>'
+  + '<div id="hlm" class="hlm"></div>';
+
+function bukaPdf(f){
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  return f.arrayBuffer().then(function(b){ return pdfjsLib.getDocument({data:b}).promise; });
+}
+async function gambarHalaman(d, n, skala){
+  var p = await d.getPage(n), v = p.getViewport({scale:skala}), c = document.createElement('canvas');
+  c.width = v.width; c.height = v.height;
+  await p.render({canvasContext:c.getContext('2d'), viewport:v}).promise;
+  return c;
+}
+async function pratinjau(){
+  var ini = ++giliran, kotak = $('hlm');
+  if (!kotak) return;
+  kotak.innerHTML = ''; $('atur').hidden = !pilihan.length;
+  if (!pilihan.length) return;
+  try {
+    var d = await bukaPdf(pilihan[0]);
+    if (ini !== giliran) return;
+    var semua = tombol('Pilih / kosongkan semua', 'Pilih atau kosongkan semua halaman', function(){
+      var cek = Array.from(kotak.querySelectorAll('input')), isi = cek.some(function(x){ return !x.checked; });
+      cek.forEach(function(x){ x.checked = isi; });
+    });
+    semua.className = 'semua';
+    kotak.appendChild(semua);
+    var label = [];
+    for (var n = 1; n <= d.numPages; n++) {
+      var l = document.createElement('label');
+      l.innerHTML = '<input type="checkbox" checked value="' + n + '"/> ' + n;
+      kotak.appendChild(l); label.push(l);
+    }
+    for (var i = 0; i < label.length; i++) {
+      var c = await gambarHalaman(d, i + 1, 0.25);
+      if (ini !== giliran) return;
+      label[i].insertBefore(c, label[i].firstChild);
+    }
+  } catch (e) { if (ini === giliran) $('status').textContent = 'PDF tidak bisa dibuka: ' + e.message; }
+}
+JPG.jalan = async function(files){
+  var no = Array.from($('hlm').querySelectorAll('input:checked')).map(function(x){ return +x.value; });
+  if (!no.length) throw new Error('Pilih minimal satu halaman.');
+  var skala = $('dpi').value / 72, mutu = +$('mutu').value, d = await bukaPdf(files[0]);
+  return urut(no, async function(n){
+    var j = await keBlob(await gambarHalaman(d, n, skala), 'image/jpeg', mutu);
+    simpan(j, dasar(files[0]) + '-' + n + '.jpg');
+  });
+};
+
+var gambarLama = gambarkan;
+gambarkan = function(){
+  gambarLama();
+  if (ALAT[aktif] === JPG) pratinjau();
+  if (ALAT[aktif] === KOMPRES && pilihan.length) {
+    daftar.appendChild(tombol('Hapus semua', 'Hapus semua file', function(){ pilihan = []; bersih(); gambarLama(); }));
+    jadwal();
+  }
+};
+$('opsi').addEventListener('change', function(){
+  if (ALAT[aktif] !== KOMPRES) return;
+  jadwal();
+});
+$('opsi').addEventListener('input', function(e){ if (e.target.id === 'q' && $('persen')) $('persen').textContent = e.target.value + '%'; });
+gaya.textContent += '.hlm{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;max-height:340px;overflow:auto;margin-bottom:14px}'
+  + '.hlm label{border:1px solid var(--garis);border-radius:8px;padding:6px;cursor:pointer}.hlm canvas{display:block;max-width:110px;height:auto;margin-bottom:4px}'
+  + '.hlm input{width:auto;margin:0}.hlm .semua{width:100%;background:var(--muda);border:0;padding:8px;cursor:pointer}';
+
+/* terima JFIF/JFI dan atur pilihan format konverter */
+ALAT.forEach(function(t){ if (t.terima === 'image/*') t.terima = 'image/*,.jfif,.jfi'; });
+tambah = function(list){
+  if ($('jalan').disabled) return;
+  var t = ALAT[aktif], cocok = Array.prototype.filter.call(list, function(f){
+    if (t.nama === 'Konverter') return !!jenis(f);
+    if (t.terima === 'application/pdf') return /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+    return f.type.indexOf('image/') === 0 || /\.(jfif|jfi)$/i.test(f.name);
+  });
+  if (!cocok.length) { $('status').textContent = 'Jenis file tidak cocok untuk alat ini.'; return; }
+  pilihan = $('file').multiple ? pilihan.concat(cocok) : [cocok[0]];
+  bersih(); gambarkan();
+};
+var gambarSebelum = gambarkan;
+gambarkan = function(){
+  gambarSebelum();
+  if (ALAT[aktif].nama !== 'Konverter' || !$('ke')) return;
+  var j = pilihan.map(jenis), satu = j.length && j.every(function(x){ return x === j[0]; });
+  $('dari').textContent = satu ? j[0] : 'file';
+  $('ke').innerHTML = '';
+  (satu ? JENIS[j[0]].ke : []).forEach(function(k){ $('ke').add(new Option(k, k)); });
+  if (!satu) $('ke').add(new Option(j.length ? 'jenis file harus sama' : 'pilih file dulu', ''));
+};
+
 buka();
