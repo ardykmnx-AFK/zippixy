@@ -21,6 +21,7 @@ function simpan(blob, nama){
   a.href = URL.createObjectURL(blob);
   a.download = nama;
   a.textContent = 'Unduh ' + nama + ' (' + Math.ceil(blob.size / 1024) + ' KB)';
+  if (!/zip$/.test(nama)) hasilFile.push({nama:nama, blob:blob});
   $('hasil').appendChild(a);
 }
 function pdf(doc, nama){
@@ -115,6 +116,82 @@ ALAT.push({nama:'PDF ke JPG', ket:'Ubah tiap halaman PDF jadi gambar JPG.', teri
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
 var SUDAH = ['pdf-ke-jpg', 'gabung-pdf'];
 function alamat(t){ var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
+/* TAMPILAN: kotak upload, daftar file, hasil */
+var pilihan = [], hasilFile = [];
+var gaya = document.createElement('style');
+gaya.textContent = '.dihalaman{display:block;box-shadow:0 8px 30px rgba(15,61,62,.12);text-align:center;border-radius:18px}'
+ + 'dialog h2{margin:0 0 4px;font-size:28px}'
+ + '.zona{display:block;border:2px dashed var(--hijau);border-radius:14px;background:var(--muda);padding:40px 16px;margin:16px 0;text-align:center;cursor:pointer}'
+ + '.zona.aktif{border-color:var(--emas);background:#fdf6e8}.zona:focus-within{outline:3px solid var(--emas)}'
+ + '.zona input{position:absolute;opacity:0;width:1px;height:1px}.zona b{display:inline-block;background:var(--hijau);color:#fff;border-radius:8px;padding:12px 26px}'
+ + '.zona span{display:block;margin-top:8px;color:var(--redup)}'
+ + '.baris{display:flex;align-items:center;gap:10px;border:1px solid var(--garis);border-radius:10px;padding:8px;margin:8px 0;text-align:left}'
+ + '.baris img{width:46px;height:46px;object-fit:cover;border-radius:6px}.baris span{flex:1;min-width:0;word-break:break-all}'
+ + '.baris button{border:1px solid var(--garis);background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer}'
+ + '#hasil a{display:block;background:var(--emas);color:var(--teks);font-weight:600;text-decoration:none;border-radius:8px;padding:12px;text-align:center}'
+ + '.artikel{color:var(--redup);text-align:center}';
+document.head.appendChild(gaya);
+
+var zona = document.createElement('label'), daftar = document.createElement('div');
+zona.className = 'zona';
+zona.innerHTML = '<b>Pilih file</b><span>atau seret file ke sini</span>';
+$('file').parentNode.insertBefore(zona, $('file'));
+zona.appendChild($('file'));
+zona.parentNode.insertBefore(daftar, zona.nextSibling);
+
+function ukuran(n){ return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.ceil(n / 1024) + ' KB'; }
+function tombol(teks, label, fn){
+  var b = document.createElement('button');
+  b.type = 'button'; b.textContent = teks; b.setAttribute('aria-label', label); b.onclick = fn;
+  return b;
+}
+function gambarkan(){
+  daftar.innerHTML = '';
+  pilihan.forEach(function(f, i){
+    var r = document.createElement('div'), t = document.createElement('span');
+    r.className = 'baris';
+    if (f.type.indexOf('image/') === 0) {
+      var img = document.createElement('img');
+      img.alt = ''; img.src = URL.createObjectURL(f);
+      img.onload = function(){ URL.revokeObjectURL(img.src); };
+      r.appendChild(img);
+    }
+    t.textContent = f.name + ' (' + ukuran(f.size) + ')';
+    r.appendChild(t);
+    if (i > 0) r.appendChild(tombol('\u2191', 'Naikkan urutan', function(){ pilihan.splice(i - 1, 0, pilihan.splice(i, 1)[0]); bersih(); gambarkan(); }));
+    r.appendChild(tombol('Hapus', 'Hapus ' + f.name, function(){ pilihan.splice(i, 1); bersih(); gambarkan(); }));
+    daftar.appendChild(r);
+  });
+}
+function bersih(){ hasilFile = []; $('hasil').innerHTML = ''; $('status').textContent = ''; }
+function tambah(list){
+  if ($('jalan').disabled) return;
+  var pdfSaja = $('file').accept === 'application/pdf';
+  var cocok = Array.prototype.filter.call(list, function(f){
+    return pdfSaja ? (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) : f.type.indexOf('image/') === 0;
+  });
+  if (!cocok.length) { $('status').textContent = 'Jenis file tidak cocok untuk alat ini.'; return; }
+  pilihan = $('file').multiple ? pilihan.concat(cocok) : [cocok[0]];
+  bersih(); gambarkan();
+}
+$('file').onchange = function(){ tambah(this.files); this.value = ''; };
+zona.ondragover = function(e){ e.preventDefault(); zona.classList.add('aktif'); };
+zona.ondragleave = function(){ zona.classList.remove('aktif'); };
+zona.ondrop = function(e){ e.preventDefault(); zona.classList.remove('aktif'); tambah(e.dataTransfer.files); };
+
+function unduhSemua(){
+  if (hasilFile.length < 2) return;
+  var sc = document.createElement('script');
+  sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+  var asal = hasilFile.slice();
+  sc.onload = function(){
+    var z = new JSZip();
+    asal.forEach(function(h, i){ z.file((i + 1) + '-' + h.nama, h.blob); });
+    z.generateAsync({type:'blob'}).then(function(b){ if (hasilFile.length && hasilFile[0] === asal[0]) simpan(b, 'semua-hasil.zip'); });
+  };
+  document.body.appendChild(sc);
+}
+
 var aktif = 0;
 function slug(t){ return t.nama.toLowerCase().replace(/ /g, '-'); }
 function buka(){
@@ -130,6 +207,7 @@ function buka(){
   $('opsi').innerHTML = t.opsi;
   $('status').textContent = '';
   $('hasil').innerHTML = '';
+  pilihan = []; hasilFile = []; gambarkan();
   if (location.pathname.indexOf('/p/' + slug(t) + '.html') === 0) { $('panel').classList.add('dihalaman'); if (!$('panel').open) $('panel').show(); }
   else if (!$('panel').open) $('panel').showModal();
 }
@@ -149,13 +227,17 @@ $('tutup').onclick = function(){ $('panel').close(); };
 $('panel').onclose = function(){ history.replaceState(null, '', location.pathname + location.search); };
 window.addEventListener('hashchange', buka);
 $('jalan').onclick = function(){
-  var files = Array.prototype.slice.call($('file').files);
+  var files = pilihan.slice();
   if (!files.length) { $('status').textContent = 'Pilih file dulu.'; return; }
-  $('hasil').innerHTML = '';
+  bersih();
   $('status').textContent = 'Lagi diproses...';
   $('jalan').disabled = true;
   Promise.resolve().then(function(){ return ALAT[aktif].jalan(files); })
-    .then(function(){ $('status').textContent = 'Selesai.'; })
+    .then(function(){
+      var jumlah = function(n, x){ return n + (x.size || x.blob.size); };
+      $('status').textContent = ALAT[aktif].nama === 'Kompres gambar' ? 'Selesai. Total ' + ukuran(files.reduce(jumlah, 0)) + ' jadi ' + ukuran(hasilFile.reduce(jumlah, 0)) + '.' : 'Selesai. Klik tombol untuk mengunduh.';
+      unduhSemua();
+    })
     .catch(function(e){ $('status').textContent = 'Gagal: ' + e.message; })
     .then(function(){ $('jalan').disabled = false; });
 };
