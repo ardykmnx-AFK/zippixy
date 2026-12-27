@@ -114,7 +114,7 @@ ALAT.push({nama:'PDF ke JPG', ket:'Ubah tiap halaman PDF jadi gambar JPG.', teri
   }});
 
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
-var SUDAH = ['pdf-ke-jpg', 'gabung-pdf'];
+var SUDAH = ['kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
 function alamat(t){ var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
 /* TAMPILAN: kotak upload, daftar file, hasil */
 var pilihan = [], hasilFile = [];
