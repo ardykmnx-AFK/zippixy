@@ -129,7 +129,8 @@ gaya.textContent = '.dihalaman{display:block;box-shadow:0 8px 30px rgba(15,61,62
  + '.baris img{width:46px;height:46px;object-fit:cover;border-radius:6px}.baris span{flex:1;min-width:0;word-break:break-all}'
  + '.baris button{border:1px solid var(--garis);background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer}'
  + '#hasil a{display:block;background:var(--emas);color:var(--teks);font-weight:600;text-decoration:none;border-radius:8px;padding:12px;text-align:center}'
- + '.artikel{color:var(--redup);text-align:center}';
+ + '.artikel{color:var(--redup);text-align:center}'
+ + '.post-share-buttons,.sharing,.byline,.post-footer,.post-header,.blog-pager,.feed-links{display:none!important}';
 document.head.appendChild(gaya);
 
 var zona = document.createElement('label'), daftar = document.createElement('div');
