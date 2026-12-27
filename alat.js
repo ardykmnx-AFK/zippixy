@@ -345,6 +345,9 @@ ALAT.push({nama:'Konverter', ket:'Ubah gambar, dokumen, data, audio, dan arsip.'
     return urut(files, function(f){ return ubah(f, KE); });
   }});
 
+/* disembunyikan karena sudah dicakup Konverter */
+ALAT = ALAT.filter(function(t){ return t.nama !== 'Ubah format gambar'; });
+
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
 var SUDAH = ['konverter','kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
 /* halaman yang alamatnya diberi angka oleh Blogger */
@@ -488,7 +491,7 @@ function jadwal(){
   }, 500);
 }
 
-KOMPRES.opsi = 'Tingkat kompresi: <b id="persen">60%</b><input id="q" type="range" min="5" max="95" step="5" value="60"/>'
+KOMPRES.opsi = 'Pangkas ukuran sekitar <b id="persen">10%</b><input id="q" type="range" min="1" max="95" step="1" value="10"/>'
   + 'Target ukuran per foto dalam KB (opsional)<input id="kb" type="number" min="10" placeholder="contoh: 100"/>'
   + 'Lebar maksimal dalam piksel (opsional)<input id="w" type="number" min="50" placeholder="ukuran asli"/>';
 
@@ -652,5 +655,80 @@ gaya.textContent += '.kv{display:flex;flex-wrap:wrap;justify-content:center;alig
   + '.kv button{font:600 18px "Sora",sans-serif;background:#fff;border:2px solid var(--hijau);border-radius:999px;padding:10px 22px;cursor:pointer;color:var(--hijau)}'
   + '#panelf{border:1px solid var(--garis);border-radius:14px;background:var(--muda);padding:12px;max-height:320px;overflow:auto;text-align:left}#panelf h4{margin:8px 0}'
   + '.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{border:0;border-radius:999px;background:var(--hijau);color:#fff;padding:8px 16px;cursor:pointer}.chips button:hover{background:var(--emas);color:var(--teks)}';
+
+/* KOMPRES: mode penggeser / ukuran, format asli, kartu hasil */
+var modeKom = 'geser';
+KOMPRES.opsi = '<div class="tab"><button type="button" id="tgeser">Penggeser</button><button type="button" id="tukur">Ukuran</button></div>'
+  + '<div id="bgeser">Tingkat kompresi: <b id="persen">60%</b><input id="q" type="range" min="5" max="95" step="5" value="60"/></div>'
+  + '<div id="bukur" hidden>Ukuran maksimal per foto<div class="dua"><input id="kb" type="number" min="1" value="100" aria-label="Ukuran target"/><select id="satuan" aria-label="Satuan"><option value="1024">KB</option><option value="1048576">MB</option></select></div></div>'
+  + 'Format hasil<select id="fh"><option value="asli">Sama seperti asli (PNG tetap PNG)</option><option value="jpg">JPG (biasanya paling kecil)</option></select>'
+  + 'Lebar maksimal dalam piksel (opsional)<input id="w" type="number" min="50" placeholder="ukuran asli"/>';
+
+async function kecilkan(f){
+  var tipe = $('fh').value === 'asli' && /png|webp/.test(f.type) ? f.type : 'image/jpeg';
+  if (tipe === 'image/png') {
+    await muat(CDN + 'pako@1.0.11/dist/pako.min.js');
+    await muat(CDN + 'upng-js@2.1.0/UPNG.js');
+  }
+  var gbr = await createImageBitmap(f), lebar = Math.min(gbr.width, +$('w').value || gbr.width);
+  function lukis(w){
+    var c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(gbr.height * w / gbr.width));
+    var x = c.getContext('2d');
+    if (tipe === 'image/jpeg') { x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); }
+    x.drawImage(gbr, 0, 0, c.width, c.height);
+    return c;
+  }
+  function sandi(c, q){
+    if (tipe !== 'image/png') return keBlob(c, tipe, q);
+    var d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    return new Blob([UPNG.encode([d.buffer], c.width, c.height, q >= 1 ? 0 : Math.round(16 + q * 240))], {type:tipe});
+  }
+  var c = lukis(lebar);
+  var geser = modeKom === 'geser';
+  var target = geser ? f.size * (1 - $('q').value / 100) : $('kb').value * $('satuan').value;
+  if (!target) throw new Error('Isi ukuran target dulu.');
+  if (!geser && f.size <= target && !+$('w').value && ($('fh').value === 'asli' || f.type === 'image/jpeg')) return f;
+  for (var n = 0; n < 15; n++) {
+    var bawah = 0.05, atas = 1, hasil = null;
+    var penuh = await sandi(c, 1);
+    if (penuh.size <= target) return penuh;
+    for (var i = 0; i < 7; i++) {
+      var q = (bawah + atas) / 2, b = await sandi(c, q);
+      if (b.size <= target) { hasil = b; bawah = q; } else atas = q;
+    }
+    if (hasil) return hasil;
+    if (geser) return sandi(c, 0.05);
+    lebar *= 0.85; c = lukis(lebar);
+  }
+  throw new Error('Target terlalu kecil untuk ' + f.name);
+}
+KOMPRES.jalan = function(files){
+  return urut(files, async function(f){
+    var b = await kecilkan(f), akhiran = b.type.split('/')[1].replace('jpeg', 'jpg');
+    var nama = dasar(f) + '-kecil.' + akhiran;
+    if (b.type === f.type && !+$('w').value && b.size >= f.size) { b = f; nama = f.name; }
+    simpan(b, nama);
+    var a = $('hasil').lastChild, kartu = document.createElement('div'), img = new Image(), info = document.createElement('p');
+    var hemat = Math.round((1 - b.size / f.size) * 100);
+    kartu.className = 'khasil'; img.src = a.href; img.alt = 'Pratinjau ' + nama;
+    info.textContent = ukuran(f.size) + ' \u2192 ' + ukuran(b.size) + (hemat > 0 ? ' (hemat ' + hemat + '%)' : ' (sudah paling kecil dengan pengaturan ini)');
+    a.textContent = 'Unduh ' + nama;
+    $('hasil').insertBefore(kartu, a); kartu.appendChild(img); kartu.appendChild(info); kartu.appendChild(a);
+  });
+};
+$('opsi').addEventListener('click', function(e){
+  if (e.target.id !== 'tgeser' && e.target.id !== 'tukur') return;
+  modeKom = e.target.id === 'tukur' ? 'ukuran' : 'geser';
+  $('bgeser').hidden = modeKom !== 'geser'; $('bukur').hidden = modeKom === 'geser';
+  jadwal();
+});
+var gambarAkhir = gambarkan;
+gambarkan = function(){
+  gambarAkhir();
+  if (ALAT[aktif] === KOMPRES && $('bukur')) { $('bgeser').hidden = modeKom !== 'geser'; $('bukur').hidden = modeKom === 'geser'; }
+};
+gaya.textContent += '.tab{display:flex;justify-content:center;gap:8px;margin:8px 0}.tab button{border:2px solid var(--hijau);background:#fff;border-radius:999px;padding:8px 20px;cursor:pointer;font-weight:600}.tab button:focus{background:var(--emas)}'
+  + '.dua{display:flex;gap:8px}.dua select{width:110px}.khasil{border:1px solid var(--garis);border-radius:12px;padding:12px;margin-top:12px}.khasil img{max-width:100%;max-height:240px}';
 
 buka();
