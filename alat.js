@@ -34,7 +34,7 @@ function urut(list, fn){
 
 /* DAFTAR ALAT: mau tambah fitur, tambah satu blok di sini */
 var ALAT = [
- {nama:'Kompres gambar', ket:'Perkecil ukuran foto. Hasilnya JPG.', terima:'image/*',
+ {nama:'Kompres gambar', ket:'Perkecil ukuran foto JPG, PNG, atau WEBP.', terima:'image/*',
   opsi:'Kualitas (kiri = paling kecil)<input id="q" type="range" min="0.2" max="0.9" step="0.1" value="0.6"/>Lebar maksimal (piksel)<input id="w" type="number" value="1920"/>',
   jalan:function(files){ return urut(files, function(f){
     return kanvas(f, +$('w').value).then(function(c){ return keBlob(c, 'image/jpeg', +$('q').value); })
@@ -449,6 +449,22 @@ function buka(){
   if (location.pathname === alamat(t)) { $('panel').classList.add('dihalaman'); if (!$('panel').open) $('panel').show(); }
   else if (!$('panel').open) $('panel').showModal();
 }
+/* ikon tiap alat (garis sederhana buatan sendiri) */
+var IKON = {
+  'Konverter':'M5 9h13l-4-4M19 15H6l4 4',
+  'Kompres gambar':'M4 4l5 5M9 4v5H4M20 4l-5 5M15 4v5h5M4 20l5-5M4 15h5v5M20 20l-5-5M20 15h-5v5',
+  'Gambar ke PDF':'M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M15 8h.01',
+  'Gabung PDF':'M8 3h11v13H8zM5 8v13h11M13.5 6.5v6M10.5 9.5h6',
+  'Ambil halaman PDF':'M5 3h9l5 5v13H5zM9 14h7M13 11l3 3-3 3',
+  'Putar PDF':'M19 12a7 7 0 1 1-2.5-5.4M17 3v4h-4',
+  'Hapus halaman PDF':'M5 3h9l5 5v13H5zM9 12l6 6M15 12l-6 6',
+  'Nomor halaman PDF':'M5 3h9l5 5v13H5zM9 13l2-2v7M13 12h3l-3 6h3',
+  'PDF ke JPG':'M5 3h9l5 5v13H5zM7 18l3-4 3 3 2-2 2 3M10 9h.01'
+};
+function ikon(nama){
+  return '<svg class="ik" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (IKON[nama] || 'M5 3h9l5 5v13H5z') + '"/></svg>';
+}
+gaya.textContent += '.ik{width:44px;height:44px;padding:10px;border-radius:10px;background:var(--hijau);fill:none;stroke:var(--emas);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;margin-bottom:12px}';
 ALAT.forEach(function(t){
   var g = /pdf/i.test(t.nama) ? 'pdf' : 'img';
   var m = document.createElement('a');
@@ -459,6 +475,7 @@ ALAT.forEach(function(t){
   k.className = 'kartu'; k.href = alamat(t);
   k.innerHTML = '<h3></h3><p></p>';
   k.firstChild.textContent = t.nama; k.lastChild.textContent = t.ket;
+  k.insertAdjacentHTML('afterbegin', ikon(t.nama));
   if ($('k-' + g)) $('k-' + g).appendChild(k);
 });
 $('tutup').onclick = function(){ $('panel').close(); };
@@ -483,12 +500,8 @@ $('jalan').onclick = function(){
 var KOMPRES = ALAT[0], JPG = ALAT.filter(function(t){ return t.nama === 'PDF ke JPG'; })[0];
 var jeda, giliran = 0;
 function jadwal(){
-  clearTimeout(jeda);
-  jeda = setTimeout(function(){
-    if (ALAT[aktif] !== KOMPRES || !pilihan.length) return;
-    if ($('jalan').disabled) return jadwal();
-    $('jalan').click();
-  }, 500);
+  /* tidak memproses otomatis: hanya buang hasil lama, pengguna klik Proses */
+  if (ALAT[aktif] === KOMPRES && !$('jalan').disabled) bersih();
 }
 
 KOMPRES.opsi = 'Pangkas ukuran sekitar <b id="persen">10%</b><input id="q" type="range" min="1" max="95" step="1" value="10"/>'
@@ -664,12 +677,40 @@ KOMPRES.opsi = '<div class="tab"><button type="button" id="tgeser">Penggeser</bu
   + 'Format hasil<select id="fh"><option value="asli">Sama seperti asli (PNG tetap PNG)</option><option value="jpg">JPG (biasanya paling kecil)</option></select>'
   + 'Lebar maksimal dalam piksel (opsional)<input id="w" type="number" min="50" placeholder="ukuran asli"/>';
 
+/* PNG: bulatkan warna sedikit demi sedikit (per baris) sampai pas di bawah target */
+async function pngPas(c, target){
+  var w = c.width, h = c.height, asli = c.getContext('2d').getImageData(0, 0, w, h);
+  var k = document.createElement('canvas'); k.width = w; k.height = h;
+  function buat(s1, s2, p){
+    var d = new Uint8ClampedArray(asli.data);
+    for (var y = 0; y < h; y++) {
+      var s = Math.floor((y + 1) * p) > Math.floor(y * p) ? s2 : s1;
+      if (s === 1) continue;
+      for (var i = y * w * 4, akhir = i + w * 4; i < akhir; i += 4) {
+        d[i] = Math.round(d[i] / s) * s; d[i + 1] = Math.round(d[i + 1] / s) * s; d[i + 2] = Math.round(d[i + 2] / s) * s;
+      }
+    }
+    k.getContext('2d').putImageData(new ImageData(d, w, h), 0, 0);
+    return keBlob(k, 'image/png');
+  }
+  var b = await buat(1, 1, 0), lalu = 1, tingkat = [2, 4, 8, 16, 32];
+  if (b.size <= target) return {blob:b, pas:true};
+  for (var t = 0; t < tingkat.length; t++) {
+    b = await buat(tingkat[t], tingkat[t], 0);
+    if (b.size <= target) {
+      var bawah = 0, atas = 1;
+      for (var n = 0; n < 6; n++) {
+        var m = (bawah + atas) / 2, x = await buat(lalu, tingkat[t], m);
+        if (x.size <= target) { b = x; atas = m; } else bawah = m;
+      }
+      return {blob:b, pas:true};
+    }
+    lalu = tingkat[t];
+  }
+  return {blob:b, pas:false};
+}
 async function kecilkan(f){
   var tipe = $('fh').value === 'asli' && /png|webp/.test(f.type) ? f.type : 'image/jpeg';
-  if (tipe === 'image/png') {
-    await muat(CDN + 'pako@1.0.11/dist/pako.min.js');
-    await muat(CDN + 'upng-js@2.1.0/UPNG.js');
-  }
   var gbr = await createImageBitmap(f), lebar = Math.min(gbr.width, +$('w').value || gbr.width);
   function lukis(w){
     var c = document.createElement('canvas');
@@ -689,6 +730,11 @@ async function kecilkan(f){
   var target = geser ? f.size * (1 - $('q').value / 100) : $('kb').value * $('satuan').value;
   if (!target) throw new Error('Isi ukuran target dulu.');
   if (!geser && f.size <= target && !+$('w').value && ($('fh').value === 'asli' || f.type === 'image/jpeg')) return f;
+  if (tipe === 'image/png') {
+    var r = await pngPas(c, target);
+    for (var u = 0; !geser && !r.pas && u < 10; u++) { lebar *= 0.85; c = lukis(lebar); r = await pngPas(c, target); }
+    return r.blob;
+  }
   for (var n = 0; n < 15; n++) {
     var bawah = 0.05, atas = 1, hasil = null;
     var penuh = await sandi(c, 1);
