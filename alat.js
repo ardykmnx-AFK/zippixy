@@ -527,7 +527,7 @@ gaya.textContent = '.dihalaman{display:block;box-shadow:0 8px 30px rgba(15,61,62
  + 'dialog h2{margin:0 0 4px;font-size:28px}'
  + '.zona{display:block;border:2px dashed var(--hijau);border-radius:14px;background:var(--muda);padding:40px 16px;margin:16px 0;text-align:center;cursor:pointer}'
  + '.zona.aktif{border-color:var(--emas);background:#fdf6e8}.zona:focus-within{outline:3px solid var(--emas)}'
- + '.zona input{position:absolute;opacity:0;width:1px;height:1px}.zona b{display:inline-block;background:var(--hijau);color:#fff;border-radius:8px;padding:12px 26px}'
+ + '.zona{position:relative}.zona input{position:absolute;left:0;top:0;width:100%;height:100%;margin:0;padding:0;opacity:0;cursor:pointer;font-size:100px}.zona b{display:inline-block;background:var(--hijau);color:#fff;border-radius:8px;padding:12px 26px}'
  + '.zona span{display:block;margin-top:8px;color:var(--redup)}'
  + '.baris{display:flex;align-items:center;gap:10px;border:1px solid var(--garis);border-radius:10px;padding:8px;margin:8px 0;text-align:left}'
  + '.baris img{width:46px;height:46px;object-fit:cover;border-radius:6px}.baris span{flex:1;min-width:0;word-break:break-all}'
