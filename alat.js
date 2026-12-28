@@ -778,3 +778,20 @@ gaya.textContent += '.tab{display:flex;justify-content:center;gap:8px;margin:8px
   + '.dua{display:flex;gap:8px}.dua select{width:110px}.khasil{border:1px solid var(--garis);border-radius:12px;padding:12px;margin-top:12px}.khasil img{max-width:100%;max-height:240px}';
 
 buka();
+
+/* PETA SITUS: daftar artikel terisi otomatis dari feed Blogger */
+if (location.pathname === '/p/peta-situs.html') {
+  fetch('/feeds/posts/summary?alt=json&max-results=150').then(function(r){ return r.json(); }).then(function(d){
+    var kotak = document.createElement('div'), h = document.createElement('h2'), ul = document.createElement('ul');
+    h.textContent = 'Semua artikel';
+    (d.feed.entry || []).forEach(function(e){
+      var li = document.createElement('li'), a = document.createElement('a');
+      a.textContent = e.title.$t;
+      a.href = e.link.filter(function(l){ return l.rel === 'alternate'; })[0].href;
+      li.appendChild(a); ul.appendChild(li);
+    });
+    kotak.appendChild(h); kotak.appendChild(ul);
+    kotak.style.textAlign = 'left';
+    document.querySelector('.artikel').appendChild(kotak);
+  }).catch(function(){});
+}
