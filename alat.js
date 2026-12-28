@@ -348,6 +348,142 @@ ALAT.push({nama:'Konverter', ket:'Ubah gambar, dokumen, data, audio, dan arsip.'
 /* disembunyikan karena sudah dicakup Konverter */
 ALAT = ALAT.filter(function(t){ return t.nama !== 'Ubah format gambar'; });
 
+/* KLIP VIDEO OTOMATIS: 3 klip tegak + subtitle, semua di browser */
+var asr, HURUF;
+function hurufSub(){
+  if (!HURUF) {
+    var l = document.createElement('link'); l.rel = 'stylesheet';
+    l.href = 'https://fonts.googleapis.com/css2?family=Montserrat:wght@900&display=swap';
+    HURUF = new Promise(function(ok){ l.onload = ok; l.onerror = ok; })
+      .then(function(){ return document.fonts.load('900 60px Montserrat'); }).catch(function(){});
+    document.head.appendChild(l);
+  }
+  return HURUF;
+}
+async function suara(f){
+  var ac = new AudioContext(), buf;
+  try { buf = await ac.decodeAudioData(await f.arrayBuffer()); }
+  catch (e) { throw new Error('Suara video ini tidak bisa dibaca. Coba file MP4 lain.'); }
+  finally { ac.close(); }
+  if (buf.duration > 1800) throw new Error('Video maksimal 30 menit.');
+  var off = new OfflineAudioContext(1, Math.ceil(buf.duration * 16000), 16000), src = off.createBufferSource();
+  src.buffer = buf; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+async function dengar(pcm){
+  if (!asr) {
+    var tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
+    asr = await tf.pipeline('automatic-speech-recognition', 'Xenova/whisper-base');
+  }
+  var r = await asr(pcm, {language:'indonesian', task:'transcribe', return_timestamps:true, chunk_length_s:30, stride_length_s:5});
+  return (r.chunks || []).map(function(c){ return {a:c.timestamp[0], b:c.timestamp[1] || c.timestamp[0] + 3, t:c.text.trim()}; }).filter(function(c){ return c.t; });
+}
+/* cari bagian menarik: banyak omongan, ada kata pancingan, suaranya hidup */
+function cariKlip(pcm, omongan){
+  var lama = pcm.length / 16000, pj = Math.min(30, Math.max(5, lama / 3)), calon = [];
+  function keras(a, b){ var j = 0, n = 0; for (var i = Math.floor(a * 16000); i < b * 16000 && i < pcm.length; i += 400) { j += Math.abs(pcm[i]); n++; } return n ? j / n : 0; }
+  omongan.forEach(function(c){
+    var a = c.a, b = a, teks = '';
+    omongan.forEach(function(d){ if (d.a >= a && d.b <= a + pj * 1.15 && b - a < pj * 0.85) { b = d.b; teks += ' ' + d.t; } });
+    if (b - a < pj * 0.75) return;
+    var pancing = (teks.match(/[?!]|kenapa|gimana|ternyata|rahasia|cara|jangan|paling|pertama|penting|tips|gila|wow/gi) || []).length;
+    calon.push({a:a, b:Math.min(lama, b), nilai:10 + teks.split(' ').length / (b - a) + Math.min(pancing, 5) * 0.6 + keras(a, b) * 10});
+  });
+  for (var a = 0; a + pj <= lama + 0.1; a += pj / 3) calon.push({a:a, b:Math.min(lama, a + pj), nilai:keras(a, a + pj)});
+  var pilih = [];
+  calon.sort(function(x, y){ return y.nilai - x.nilai; }).forEach(function(c){
+    if (pilih.length < 3 && pilih.every(function(p){ return c.b <= p.a + 1 || c.a >= p.b - 1; })) pilih.push(c);
+  });
+  return pilih;
+}
+function potonganSub(omongan, k){
+  var hasil = [];
+  omongan.forEach(function(c){
+    if (c.b <= k.a || c.a >= k.b) return;
+    var kata = c.t.split(/\s+/), per = (c.b - c.a) / kata.length;
+    for (var j = 0; j < kata.length; j += 3) hasil.push({a:c.a + j * per - k.a, b:c.a + Math.min(kata.length, j + 3) * per - k.a, kata:kata.slice(j, j + 3)});
+  });
+  return hasil;
+}
+/* subtitle: huruf tebal, muncul membesar, kata aktif berkotak kuning */
+function tulisSub(x, sub, t, w, h){
+  var s = sub.filter(function(q){ return t >= q.a && t < q.b; })[0];
+  if (!s) return;
+  var kata = s.kata.map(function(k){ return k.toUpperCase(); }), kini = Math.floor((t - s.a) / (s.b - s.a) * kata.length), ukur = 62;
+  x.save(); x.textBaseline = 'middle'; x.lineJoin = 'round'; x.strokeStyle = '#000';
+  x.font = '900 ' + ukur + 'px Montserrat, Arial Black, sans-serif';
+  var sp = x.measureText(' ').width, lebar = kata.map(function(k){ return x.measureText(k).width; });
+  var total = lebar.reduce(function(a, b){ return a + b; }, sp * (kata.length - 1));
+  var skala = Math.min(1, w * 0.88 / total) * (0.85 + 0.15 * Math.min(1, (t - s.a) / 0.12));
+  x.translate(w / 2, h * 0.76); x.scale(skala, skala);
+  var kiri = -total / 2;
+  kata.forEach(function(k, i){
+    if (i === kini) { x.fillStyle = '#ffd23f'; x.fillRect(kiri - 10, -ukur * 0.65, lebar[i] + 20, ukur * 1.3); x.fillStyle = '#111'; }
+    else { x.lineWidth = 14; x.strokeText(k, kiri, 0); x.fillStyle = '#fff'; }
+    x.fillText(k, kiri, 0); kiri += lebar[i] + sp;
+  });
+  x.restore();
+}
+async function rekam(f, k, sub, ac, no){
+  var v = document.createElement('video'), url = URL.createObjectURL(f);
+  v.src = url; v.preload = 'auto'; v.playsInline = true;
+  await new Promise(function(ok, gagal){ v.onloadedmetadata = ok; v.onerror = function(){ gagal(new Error('Video ini tidak bisa diputar browser.')); }; });
+  var c = document.createElement('canvas'); c.width = 720; c.height = 1280;
+  var x = c.getContext('2d'), sumber = ac.createMediaElementSource(v), keluar = ac.createMediaStreamDestination();
+  sumber.connect(keluar);
+  var aliran = c.captureStream(30);
+  keluar.stream.getAudioTracks().forEach(function(t){ aliran.addTrack(t); });
+  var tipe = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm'].filter(function(t){ return MediaRecorder.isTypeSupported(t); })[0];
+  var rec = new MediaRecorder(aliran, {mimeType:tipe, videoBitsPerSecond:5000000}), potong = [];
+  rec.ondataavailable = function(e){ potong.push(e.data); };
+  var selesai = new Promise(function(ok){ rec.onstop = ok; });
+  await new Promise(function(ok){ v.onseeked = ok; v.currentTime = k.a + 0.001; });
+  function taruh(pas){
+    var s = pas(720 / v.videoWidth, 1280 / v.videoHeight), w = v.videoWidth * s, h = v.videoHeight * s;
+    x.drawImage(v, (720 - w) / 2, (1280 - h) / 2, w, h);
+  }
+  function lukis(){
+    x.filter = 'blur(30px) brightness(0.5)'; taruh(Math.max);
+    x.filter = 'none'; taruh(Math.min);
+    tulisSub(x, sub, v.currentTime - k.a, 720, 1280);
+  }
+  lukis(); rec.start(); await v.play();
+  await new Promise(function(ok){
+    (function putar(){
+      lukis();
+      $('status').textContent = 'Membuat klip ' + no + ': ' + Math.max(0, Math.round(v.currentTime - k.a)) + ' / ' + Math.round(k.b - k.a) + ' detik. Jangan pindah tab.';
+      if (v.currentTime >= k.b || v.ended) return ok();
+      requestAnimationFrame(putar);
+    })();
+  });
+  v.pause(); rec.stop(); await selesai; URL.revokeObjectURL(url);
+  return new Blob(potong, {type:tipe.split(';')[0]});
+}
+ALAT.push({nama:'Klip video', ket:'Upload video, dapat 3 klip bersubtitle.', terima:'video/*',
+  opsi:'<video id="pv" controls playsinline hidden></video>',
+  jalan:async function(files){
+    var ac = new AudioContext();
+    try {
+      await ac.resume();
+      $('status').textContent = 'Membaca suara video...';
+      var pcm = await suara(files[0]), omongan = [], tanpa = '';
+      $('status').textContent = 'Mendengarkan dan mencari bagian menarik. Pertama kali agak lama.';
+      try { omongan = await dengar(pcm); } catch (e) { tanpa = ' Mesin subtitle gagal dimuat, jadi klip dibuat tanpa subtitle.'; }
+      await hurufSub();
+      var klip = cariKlip(pcm, omongan);
+      if (!klip.length) throw new Error('Video terlalu pendek.');
+      for (var i = 0; i < klip.length; i++) {
+        var b = await rekam(files[0], klip[i], potonganSub(omongan, klip[i]), ac, i + 1);
+        simpan(b, dasar(files[0]) + '-klip' + (i + 1) + (b.type === 'video/mp4' ? '.mp4' : '.webm'));
+        var tautan = $('hasil').lastChild, p = document.createElement('video');
+        p.controls = true; p.src = tautan.href; p.className = 'pratayang';
+        $('hasil').insertBefore(p, tautan);
+      }
+      hasilFile = [];
+      if (tanpa) setTimeout(function(){ $('status').textContent += tanpa; }, 0);
+    } finally { ac.close(); }
+  }});
+
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
 var SUDAH = ['konverter','kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
 /* halaman yang alamatnya diberi angka oleh Blogger */
@@ -461,6 +597,7 @@ var IKON = {
   'Nomor halaman PDF':'M5 3h9l5 5v13H5zM9 13l2-2v7M13 12h3l-3 6h3',
   'PDF ke JPG':'M5 3h9l5 5v13H5zM7 18l3-4 3 3 2-2 2 3M10 9h.01'
 };
+IKON['Klip video'] = 'M4 6h16v12H4zM10 9l5 3-5 3z';
 function ikon(nama){
   return '<svg class="ik" viewBox="0 0 24 24" aria-hidden="true"><path d="' + (IKON[nama] || 'M5 3h9l5 5v13H5z') + '"/></svg>';
 }
@@ -776,6 +913,19 @@ gambarkan = function(){
 };
 gaya.textContent += '.tab{display:flex;justify-content:center;gap:8px;margin:8px 0}.tab button{border:2px solid var(--hijau);background:#fff;border-radius:999px;padding:8px 20px;cursor:pointer;font-weight:600}.tab button:focus{background:var(--emas)}'
   + '.dua{display:flex;gap:8px}.dua select{width:110px}.khasil{border:1px solid var(--garis);border-radius:12px;padding:12px;margin-top:12px}.khasil img{max-width:100%;max-height:240px}';
+
+
+/* sambungan antarmuka Klip video */
+var tambahLama = tambah;
+tambah = function(list){
+  if (ALAT[aktif].nama !== 'Klip video') return tambahLama(list);
+  var f = Array.prototype.filter.call(list, function(x){ return /^video\//.test(x.type) || /\.(mp4|mov|webm|mkv)$/i.test(x.name); })[0];
+  if (!f || $('jalan').disabled) return;
+  pilihan = [f]; bersih(); gambarkan();
+  var pv = $('pv'); pv.src = URL.createObjectURL(f); pv.hidden = false;
+};
+gaya.textContent += '#pv,.pratayang{width:100%;max-height:360px;background:#000;border-radius:10px;margin-top:10px}#pv[hidden]{display:none}'
+  + '.pratayang{max-height:480px}';
 
 buka();
 
