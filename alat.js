@@ -370,18 +370,37 @@ async function suara(f){
   src.buffer = buf; src.connect(off.destination); src.start();
   return (await off.startRendering()).getChannelData(0);
 }
-async function dengar(pcm){
-  if (!asr) {
-    var tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
-    asr = await tf.pipeline('automatic-speech-recognition', 'Xenova/whisper-base');
+var pekerja;
+function dengar(pcm){
+  if (!pekerja) {
+    var kode = "var asr; onmessage = async function(e){ try {"
+      + " if (!asr) { var tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2'); asr = await tf.pipeline('automatic-speech-recognition', 'Xenova/whisper-base'); }"
+      + " var r = await asr(e.data, {language:'indonesian', task:'transcribe', return_timestamps:true, chunk_length_s:30});"
+      + " postMessage({chunks:r.chunks}); } catch (x) { postMessage({galat:x.message}); } };";
+    pekerja = new Worker(URL.createObjectURL(new Blob([kode], {type:'text/javascript'})), {type:'module'});
   }
-  var r = await asr(pcm, {language:'indonesian', task:'transcribe', return_timestamps:true, chunk_length_s:30, stride_length_s:5});
-  return (r.chunks || []).map(function(c){ return {a:c.timestamp[0], b:c.timestamp[1] || c.timestamp[0] + 3, t:c.text.trim()}; }).filter(function(c){ return c.t; });
+  return new Promise(function(ok, gagal){
+    pekerja.onmessage = function(e){
+      if (e.data.galat) return gagal(new Error(e.data.galat));
+      ok((e.data.chunks || []).map(function(c){ return {a:c.timestamp[0], b:c.timestamp[1] || c.timestamp[0] + 3, t:c.text.trim()}; }).filter(function(c){ return c.t; }));
+    };
+    pekerja.onerror = function(){ pekerja = null; gagal(new Error('mesin subtitle tidak bisa dimuat')); };
+    pekerja.postMessage(pcm);
+  });
 }
 /* cari bagian menarik: banyak omongan, ada kata pancingan, suaranya hidup */
 function cariKlip(pcm, omongan){
   var lama = pcm.length / 16000, pj = Math.min(30, Math.max(5, lama / 3)), calon = [];
   function keras(a, b){ var j = 0, n = 0; for (var i = Math.floor(a * 16000); i < b * 16000 && i < pcm.length; i += 400) { j += Math.abs(pcm[i]); n++; } return n ? j / n : 0; }
+  /* tanpa teks: bagi video jadi 3 bagian, ambil yang suaranya paling hidup di tiap bagian */
+  if (!omongan.length) {
+    var bagian = lama / 3;
+    return [0, 1, 2].map(function(i){
+      var terbaik = i * bagian, nilai = -1;
+      for (var m = i * bagian; m + pj <= (i + 1) * bagian + 0.1; m += 5) { var e = keras(m, m + pj); if (e > nilai) { nilai = e; terbaik = m; } }
+      return {a:terbaik, b:Math.min(lama, terbaik + pj)};
+    });
+  }
   omongan.forEach(function(c){
     var a = c.a, b = a, teks = '';
     omongan.forEach(function(d){ if (d.a >= a && d.b <= a + pj * 1.15 && b - a < pj * 0.85) { b = d.b; teks += ' ' + d.t; } });
@@ -428,31 +447,36 @@ async function rekam(f, k, sub, ac, no){
   var v = document.createElement('video'), url = URL.createObjectURL(f);
   v.src = url; v.preload = 'auto'; v.playsInline = true;
   await new Promise(function(ok, gagal){ v.onloadedmetadata = ok; v.onerror = function(){ gagal(new Error('Video ini tidak bisa diputar browser.')); }; });
-  var c = document.createElement('canvas'); c.width = 720; c.height = 1280;
+  var c = document.createElement('canvas'); c.width = 540; c.height = 960;
+  var mini = document.createElement('canvas'); mini.width = 27; mini.height = 48;
+  var mx = mini.getContext('2d');
   var x = c.getContext('2d'), sumber = ac.createMediaElementSource(v), keluar = ac.createMediaStreamDestination();
   sumber.connect(keluar);
   var aliran = c.captureStream(30);
   keluar.stream.getAudioTracks().forEach(function(t){ aliran.addTrack(t); });
-  var tipe = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm'].filter(function(t){ return MediaRecorder.isTypeSupported(t); })[0];
-  var rec = new MediaRecorder(aliran, {mimeType:tipe, videoBitsPerSecond:5000000}), potong = [];
+  var tipe = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm'].filter(function(t){ return MediaRecorder.isTypeSupported(t); })[0];
+  var rec = new MediaRecorder(aliran, {mimeType:tipe, videoBitsPerSecond:2500000}), potong = [];
   rec.ondataavailable = function(e){ potong.push(e.data); };
   var selesai = new Promise(function(ok){ rec.onstop = ok; });
   await new Promise(function(ok){ v.onseeked = ok; v.currentTime = k.a + 0.001; });
-  function taruh(pas){
-    var s = pas(720 / v.videoWidth, 1280 / v.videoHeight), w = v.videoWidth * s, h = v.videoHeight * s;
-    x.drawImage(v, (720 - w) / 2, (1280 - h) / 2, w, h);
-  }
   function lukis(){
-    x.filter = 'blur(30px) brightness(0.5)'; taruh(Math.max);
-    x.filter = 'none'; taruh(Math.min);
-    tulisSub(x, sub, v.currentTime - k.a, 720, 1280);
+    var vw = v.videoWidth, vh = v.videoHeight, s = Math.max(27 / vw, 48 / vh);
+    mx.drawImage(v, (27 - vw * s) / 2, (48 - vh * s) / 2, vw * s, vh * s);
+    x.drawImage(mini, 0, 0, 540, 960);
+    x.fillStyle = 'rgba(0,0,0,.45)'; x.fillRect(0, 0, 540, 960);
+    s = Math.min(540 / vw, 960 / vh);
+    x.drawImage(v, (540 - vw * s) / 2, (960 - vh * s) / 2, vw * s, vh * s);
+    x.save(); x.scale(0.75, 0.75); tulisSub(x, sub, v.currentTime - k.a, 720, 1280); x.restore();
   }
   lukis(); rec.start(); await v.play();
   await new Promise(function(ok){
-    (function putar(){
-      lukis();
-      $('status').textContent = 'Membuat klip ' + no + ': ' + Math.max(0, Math.round(v.currentTime - k.a)) + ' / ' + Math.round(k.b - k.a) + ' detik. Jangan pindah tab.';
+    var akhir = 0;
+    (function putar(waktu){
       if (v.currentTime >= k.b || v.ended) return ok();
+      if (!waktu || waktu - akhir > 30) {
+        akhir = waktu || 0; lukis();
+        $('status').textContent = 'Membuat klip ' + no + ': ' + Math.max(0, Math.round(v.currentTime - k.a)) + ' / ' + Math.round(k.b - k.a) + ' detik. Jangan pindah tab.';
+      }
       requestAnimationFrame(putar);
     })();
   });
@@ -466,14 +490,21 @@ ALAT.push({nama:'Klip video', ket:'Upload video, dapat 3 klip bersubtitle.', ter
     try {
       await ac.resume();
       $('status').textContent = 'Membaca suara video...';
-      var pcm = await suara(files[0]), omongan = [], tanpa = '';
-      $('status').textContent = 'Mendengarkan dan mencari bagian menarik. Pertama kali agak lama.';
-      try { omongan = await dengar(pcm); } catch (e) { tanpa = ' Mesin subtitle gagal dimuat, jadi klip dibuat tanpa subtitle.'; }
-      await hurufSub();
-      var klip = cariKlip(pcm, omongan);
+      var pcm = await suara(files[0]), tanpa = '', teks = [];
+      var klip = cariKlip(pcm, []);
       if (!klip.length) throw new Error('Video terlalu pendek.');
+      for (var n = 0; n < klip.length; n++) {
+        $('status').textContent = 'Membuat subtitle klip ' + (n + 1) + ' dari ' + klip.length + '. Pertama kali agak lama.';
+        var omongan = [];
+        if (!tanpa) {
+          try { omongan = await dengar(pcm.slice(Math.floor(klip[n].a * 16000), Math.floor(klip[n].b * 16000))); }
+          catch (e) { tanpa = ' Mesin subtitle gagal dimuat, jadi klip dibuat tanpa subtitle.'; }
+        }
+        teks.push(potonganSub(omongan, {a:0, b:klip[n].b - klip[n].a}));
+      }
+      await hurufSub();
       for (var i = 0; i < klip.length; i++) {
-        var b = await rekam(files[0], klip[i], potonganSub(omongan, klip[i]), ac, i + 1);
+        var b = await rekam(files[0], klip[i], teks[i], ac, i + 1);
         simpan(b, dasar(files[0]) + '-klip' + (i + 1) + (b.type === 'video/mp4' ? '.mp4' : '.webm'));
         var tautan = $('hasil').lastChild, p = document.createElement('video');
         p.controls = true; p.src = tautan.href; p.className = 'pratayang';
@@ -485,7 +516,7 @@ ALAT.push({nama:'Klip video', ket:'Upload video, dapat 3 klip bersubtitle.', ter
   }});
 
 /* alat yang SUDAH dibuatkan halamannya di Blogger */
-var SUDAH = ['konverter','kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
+var SUDAH = ['klip-video','konverter','kompres-gambar','ubah-format-gambar','gambar-ke-pdf','gabung-pdf','ambil-halaman-pdf','putar-pdf','hapus-halaman-pdf','nomor-halaman-pdf','pdf-ke-jpg'];
 /* halaman yang alamatnya diberi angka oleh Blogger */
 var KHUSUS = {'kompres-gambar':'/p/kompres-gambar_01034727956.html'};
 function alamat(t){ if (KHUSUS[slug(t)]) return KHUSUS[slug(t)]; var s = slug(t); return SUDAH.indexOf(s) > -1 ? '/p/' + s + '.html' : '/#' + s; }
